@@ -64,7 +64,7 @@ jobs:
           PREFIX: ${{ github.workspace }}/xsdk-gcc
           WORK: ${{ github.workspace }}/xsdk-gcc-work
         run: |
-          tools/toolchain/build.sh
+          bash tools/toolchain/build.sh
           "$PREFIX/bin/powerpc-xsdk-elf-gcc" --version
           rm -rf "$WORK"
 
