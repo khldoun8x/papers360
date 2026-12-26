@@ -1,0 +1,93 @@
+name: Build Border Shift
+
+# Builds the Xbox 360 title (default.xex) on GitHub's Linux runners with xsdk.
+# You do not need anything installed on your own PC: push the project, wait, download the artifact.
+#
+# The workflow is manual too: Actions tab -> "Build Border Shift" -> Run workflow.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  logic-tests:
+    name: Game logic tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile and run the shared game logic tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I. \
+            game/game.cpp game/content.cpp game/tests/test_game.cpp \
+            -o papers360_test
+          ./papers360_test
+
+  build-360:
+    name: Xbox 360 default.xex
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      # The xsdk snapshot this project was written against (2026-12-25).
+      XSDK_COMMIT: 6fc921789543ca47eb869419dfef9fac35912999
+      XSDK_DIR: ${{ github.workspace }}/xsdk-src
+      TOOLCHAIN_DIR: ${{ github.workspace }}/xsdk-gcc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xsdk build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev \
+            curl xz-utils patch python3 cmake ninja-build
+
+      - name: Restore cached xsdk toolchain
+        id: toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TOOLCHAIN_DIR }}
+          key: xsdk-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ env.XSDK_COMMIT }}
+
+      - name: Download xsdk sources
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/xenosworks/xsdk.git "$XSDK_DIR"
+          git -C "$XSDK_DIR" checkout "$XSDK_COMMIT"
+
+      # Only runs the first time for this xsdk commit; later runs restore the toolchain from the cache above.
+      - name: Build xsdk toolchain (GCC for powerpc-xsdk-elf)
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ env.XSDK_DIR }}
+        env:
+          PREFIX: ${{ github.workspace }}/xsdk-gcc
+          WORK: ${{ github.workspace }}/xsdk-gcc-work
+        run: |
+          tools/toolchain/build.sh
+          "$PREFIX/bin/powerpc-xsdk-elf-gcc" --version
+          rm -rf "$WORK"
+
+      - name: Build xsdk runtime library
+        run: |
+          make -C "$XSDK_DIR" -j"$(nproc)" TOOLCHAIN="$TOOLCHAIN_DIR/bin/powerpc-xsdk-elf-" build/libxsdk.a
+
+      - name: Configure Border Shift for Xbox 360
+        run: |
+          cmake -S . -B build-360 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$XSDK_DIR/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$TOOLCHAIN_DIR" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+      - name: Build default.xex
+        run: cmake --build build-360
+
+      - name: Show the result
+        run: ls -l build-360/default.xex
+
+      - name: Upload default.xex
+        uses: actions/upload-artifact@v4
+        with:
+          name: border-shift-xbox360
+          path: build-360/default.xex
+          if-no-files-found: error
